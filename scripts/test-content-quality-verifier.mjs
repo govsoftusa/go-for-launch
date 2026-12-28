@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { load } from "cheerio";
-import { contentFromSegments, contentHash } from "./lib/content-quality.mjs";
+import { contentFromSegments, contentHash, words, sentences } from "./lib/content-quality.mjs";
 
 const verifier = new URL("./verify-content-quality.mjs", import.meta.url);
 const root = await mkdtemp(join(tmpdir(), "go-for-launch-content-quality-"));
@@ -34,6 +34,31 @@ const validResult = run(validConfig);
 if (validResult.status !== 0) throw new Error(`Valid content fixture failed:\n${validResult.stdout}${validResult.stderr}`);
 const validData = JSON.parse(await readFile(validReport, "utf8"));
 if (validData.counts.errors !== 0 || validData.pages[0].contentHash !== validHash) throw new Error("Valid content report has incorrect results.");
+
+const multilingual = "دليل البحث؟ ספר חדש. Étude locale.";
+if (words(multilingual).length !== 6 || sentences(multilingual).length !== 3) throw new Error("Unicode boundaries are incorrect.");
+const splitConfig = join(root, "split-config.json");
+const splitReview = join(root, "split-reviews.json");
+const base = JSON.parse(await readFile(validConfig, "utf8"));
+const original = JSON.parse(await readFile(validReview, "utf8"));
+await writeFile(splitReview, JSON.stringify({ reviews: [] }));
+await writeFile(splitConfig, JSON.stringify({ ...base, reviewFile: splitReview, reviewFiles: [validReview] }));
+if (run(splitConfig).status !== 0) throw new Error("The dedicated review was missed.");
+await writeFile(splitConfig, JSON.stringify({ ...base, reviewFiles: [splitReview] }));
+await writeFile(splitReview, JSON.stringify({ reviews: [{ ...original.reviews[0], contentHash: "stale" }] }));
+const stale = run(splitConfig);
+const findings = JSON.parse(await readFile(validReport, "utf8")).findings;
+if (stale.status !== 1 || !findings.some(issue => issue.code === "editorial-review-stale")) throw new Error("Stale dedicated review was ignored.");
+await writeFile(splitConfig, JSON.stringify({ ...base, reviewFiles: [splitReview, validReview] }));
+if (!run(splitConfig).stderr.includes("duplicate editorial review route")) throw new Error("Duplicate reviews were accepted.");
+
+const listDirectory = join(root, "lists");
+await page(listDirectory, "/", '<!doctype html><html><head><title>Steps</title><link rel="canonical" href="https://example.com/"></head><body><main><p>Check these items:</p><ul><li>first item</li><li>second item</li></ul></main></body></html>');
+await writeFile(splitConfig, JSON.stringify({ ...base, outputDirectory: listDirectory, reviewFile: splitReview, requireReview: false, maximumSentenceWords: 3 }));
+await writeFile(splitReview, JSON.stringify({ reviews: [] }));
+const listRun = run(splitConfig);
+const measured = JSON.parse(await readFile(validReport, "utf8")).pages[0].metrics;
+if (listRun.status !== 0 || measured.longestSentenceWords !== 3 || measured.sentences !== 3) throw new Error("List items ran together.");
 
 const invalidDirectory = join(root, "invalid");
 const longSentence = "This sentence keeps adding abstract claims about transformation, innovation, scale, experience, engagement, alignment, optimization, opportunity, strategy, outcomes, platforms, ecosystems, capabilities, solutions, stakeholders, journeys, excellence, leadership, momentum, value, impact, vision, growth, and success without giving the reader a useful stopping point or a concrete decision.";
