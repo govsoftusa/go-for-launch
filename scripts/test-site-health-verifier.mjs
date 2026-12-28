@@ -240,5 +240,36 @@ for (const expected of [
 const invalidReport = JSON.parse(await readFile(invalidOutput, "utf8"));
 if (invalidReport.counts.errors < 8) throw new Error("Invalid site-health report did not preserve all expected failures.");
 
+const flatDir = join(root, "file-output");
+await mkdir(join(flatDir, "articles"), { recursive: true });
+await writeFile(join(flatDir, "robots.txt"), `User-agent: *\nSitemap: ${site}/sitemap.xml\n`);
+await page(flatDir, "/", html({
+  route: "/",
+  title: "Public Service Technology Resources",
+  pageDescription: "Explore our public service resources and learn how to plan a technology project, identify partners and understand the available resources.",
+  body: '<main><h1>Public Service Technology Resources</h1><a href="/articles/release">Read the guide</a></main>'
+}));
+const article = join(flatDir, "articles", "release.html");
+const flatPage = html({
+  route: "/articles/release",
+  title: "Public Service Technology Guide",
+  h1: "Public Service Technology Guide",
+  body: "<main><h1>Public Service Technology Guide</h1><p>This public service technology guide explains how agencies evaluate secure systems, accessible delivery, operational reliability and measurable outcomes.</p></main>"
+});
+await writeFile(article, flatPage);
+function verifyFlat(...extra) {
+  return spawnSync(process.execPath, [verifier.pathname, `--dir=${flatDir}`, `--site=${site}`,
+    `--output=${join(root, "flat-report.json")}`, "--trailing-slash=never", ...extra], { encoding: "utf8" });
+}
+const flatResult = verifyFlat("--html-routing=extensionless");
+if (flatResult.status !== 0) throw new Error(flatResult.stdout + flatResult.stderr);
+if (verifyFlat().status === 0) throw new Error("File extensions must be preserved by default.");
+if (verifyFlat("--html-routing=typo").status === 0) throw new Error("Unknown HTML routing mode accepted.");
+await writeFile(article, flatPage.replace("/articles/release", "/articles/different"));
+const wrongRoute = verifyFlat("--html-routing=extensionless");
+if (wrongRoute.status === 0 || !/canonical/i.test(wrongRoute.stdout + wrongRoute.stderr)) {
+  throw new Error("Canonical drift went undetected for file output.");
+}
+
 await rm(root, { recursive: true, force: true });
 log("Site health verifier tests passed.");

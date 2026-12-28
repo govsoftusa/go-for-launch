@@ -136,6 +136,30 @@ for (const expected of [
 const invalidData = JSON.parse(await readFile(invalidReport, "utf8"));
 if (invalidData.counts.errors < 8) throw new Error("Invalid semantic SEO report did not preserve expected findings.");
 
+const flatDir = join(root, "file-output");
+await mkdir(join(flatDir, "articles"), { recursive: true });
+const article = join(flatDir, "articles", "release.html");
+const flatPage = html({
+  route: "/articles/release",
+  title: "Public Service Technology Guide",
+  h1: "Public Service Technology Guide",
+  body: "<p>This public service technology guide explains how agencies evaluate secure systems, accessible delivery, operational reliability and measurable outcomes.</p>"
+});
+await writeFile(article, flatPage);
+function verifyFlat(...extra) {
+  return spawnSync(process.execPath, [verifier.pathname, `--dir=${flatDir}`, `--site=${site}`,
+    `--output=${join(root, "flat-report.json")}`, "--trailing-slash=never", ...extra], { encoding: "utf8" });
+}
+const flatResult = verifyFlat("--html-routing=extensionless");
+if (flatResult.status !== 0) throw new Error(flatResult.stdout + flatResult.stderr);
+if (verifyFlat().status === 0) throw new Error("File extensions must be preserved by default.");
+if (verifyFlat("--html-routing=typo").status === 0) throw new Error("Unknown HTML routing mode accepted.");
+await writeFile(article, flatPage.replace("/articles/release", "/articles/different"));
+const wrongRoute = verifyFlat("--html-routing=extensionless");
+if (wrongRoute.status === 0 || !/canonical/i.test(wrongRoute.stdout + wrongRoute.stderr)) {
+  throw new Error("Canonical drift went undetected for file output.");
+}
+
 await rm(root, { recursive: true, force: true });
 sourceServer.kill();
 log("Semantic SEO verifier tests passed.");
