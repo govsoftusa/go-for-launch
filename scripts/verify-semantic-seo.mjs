@@ -186,7 +186,8 @@ const findings = [];
 const citationChecks = [];
 const pendingCitationSources = [];
 const fetchedSources = new Map();
-const pages = await readIndexablePages(outputDirectory);
+const htmlRouting = option("--html-routing", config.htmlRouting);
+const pages = await readIndexablePages(outputDirectory, htmlRouting);
 
 if (!['error', 'warning'].includes(citationPolicy.lowOverlapSeverity)) throw new Error("citations.lowOverlapSeverity must be error or warning");
 if (!Number.isInteger(citationPolicy.concurrency) || citationPolicy.concurrency < 1) throw new Error("citations.concurrency must be a positive integer");
