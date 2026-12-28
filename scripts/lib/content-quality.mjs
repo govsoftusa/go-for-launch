@@ -17,12 +17,12 @@ export function contentFromSegments(segments) {
 }
 
 export function words(value) {
-  return normalizeText(value).match(/[A-Za-z0-9][A-Za-z0-9'’-]*/g) || [];
+  return normalizeText(value).match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}'’\u200c-]*/gu) || [];
 }
 
 export function sentences(value) {
   return normalizeText(value)
-    .split(/(?<=[.!?])\s+(?=[A-Z0-9])/)
+    .split(/(?<=[.!?؟۔])\s+(?=[\p{Lu}\p{Lo}\p{N}])/u)
     .map((sentence) => sentence.trim())
     .filter(Boolean);
 }
@@ -34,9 +34,8 @@ function syllablesInWord(value) {
   return Math.max(1, (reduced.match(/[aeiouy]{1,2}/g) || []).length);
 }
 
-export function readingEase(value) {
+export function readingEase(value, sentenceList = sentences(value)) {
   const wordList = words(value);
-  const sentenceList = sentences(value);
   if (wordList.length === 0 || sentenceList.length === 0) return 0;
   const syllables = wordList.reduce((total, word) => total + syllablesInWord(word), 0);
   return Number((206.835 - 1.015 * (wordList.length / sentenceList.length) - 84.6 * (syllables / wordList.length)).toFixed(1));
@@ -47,9 +46,9 @@ export function phraseHits(value, phrases = []) {
   return phrases.filter((phrase) => normalized.includes(` ${normalizeText(phrase).toLowerCase()} `));
 }
 
-export function repeatedOpenings(value, openingWords = 2, maximumRepeats = 3) {
+export function repeatedOpenings(value, openingWords = 2, maximumRepeats = 3, sentenceList = sentences(value)) {
   const counts = new Map();
-  for (const sentence of sentences(value)) {
+  for (const sentence of sentenceList) {
     const opening = words(sentence).slice(0, openingWords).join(" ").toLowerCase();
     if (opening) counts.set(opening, (counts.get(opening) || 0) + 1);
   }

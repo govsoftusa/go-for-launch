@@ -81,6 +81,33 @@ if (validResult.status !== 0) throw new Error(`Valid semantic SEO fixture failed
 const validData = JSON.parse(await readFile(validReport, "utf8"));
 if (validData.counts.errors !== 0 || validData.counts.citationChecks !== 1) throw new Error("Valid semantic SEO report has incorrect counts.");
 
+const localized = join(root, "localized");
+const localizedConfig = join(root, "localized.json");
+const localizedReport = join(root, "localized-report.json");
+const arabic = html({
+  route: "/ar/",
+  title: "دليل البحث",
+  h1: "دليل البحث",
+  body: "<p>كتاب</p><p>مصادر</p>"
+}).replace('lang="en"', 'lang="AR"');
+await page(localized, "ar", arabic);
+await writeFile(localizedConfig, JSON.stringify({
+  outputDirectory: localized,
+  site,
+  output: localizedReport,
+  title: { minimumWords: 2, minimumCharacters: 30, minimumH1Overlap: 2, minimumContentOverlap: 2 },
+  titleByLanguage: { ar: { minimumCharacters: 8 } },
+  pageRules: [{ pattern: "/ar/**", minimumWords: 4 }]
+}));
+const translated = run(localizedConfig);
+if (translated.status !== 0) throw new Error(`Localized words and title bounds failed: ${translated.stderr}`);
+await page(localized, "ar", arabic.replace('lang="AR"', 'lang="en"').replace("دليل البحث</h1>", "كتاب</h1>"));
+const mismatch = run(localizedConfig);
+const issues = JSON.parse(await readFile(localizedReport, "utf8")).findings.map(({ code }) => code);
+if (mismatch.status !== 1 || !["title-too-short", "content-too-thin", "title-h1-mismatch"].every(code => issues.includes(code))) {
+  throw new Error("Language overrides escaped their scope or missing words were accepted.");
+}
+
 const invalid = join(root, "invalid");
 const invalidUrl = "https://source.example/missing";
 const futureUrl = "https://source.example/future";
@@ -135,6 +162,30 @@ for (const expected of [
 }
 const invalidData = JSON.parse(await readFile(invalidReport, "utf8"));
 if (invalidData.counts.errors < 8) throw new Error("Invalid semantic SEO report did not preserve expected findings.");
+
+const flatDir = join(root, "file-output");
+await mkdir(join(flatDir, "articles"), { recursive: true });
+const article = join(flatDir, "articles", "release.html");
+const flatPage = html({
+  route: "/articles/release",
+  title: "Public Service Technology Guide",
+  h1: "Public Service Technology Guide",
+  body: "<p>This public service technology guide explains how agencies evaluate secure systems, accessible delivery, operational reliability and measurable outcomes.</p>"
+});
+await writeFile(article, flatPage);
+function verifyFlat(...extra) {
+  return spawnSync(process.execPath, [verifier.pathname, `--dir=${flatDir}`, `--site=${site}`,
+    `--output=${join(root, "flat-report.json")}`, "--trailing-slash=never", ...extra], { encoding: "utf8" });
+}
+const flatResult = verifyFlat("--html-routing=extensionless");
+if (flatResult.status !== 0) throw new Error(flatResult.stdout + flatResult.stderr);
+if (verifyFlat().status === 0) throw new Error("File extensions must be preserved by default.");
+if (verifyFlat("--html-routing=typo").status === 0) throw new Error("Unknown HTML routing mode accepted.");
+await writeFile(article, flatPage.replace("/articles/release", "/articles/different"));
+const wrongRoute = verifyFlat("--html-routing=extensionless");
+if (wrongRoute.status === 0 || !/canonical/i.test(wrongRoute.stdout + wrongRoute.stderr)) {
+  throw new Error("Canonical drift went undetected for file output.");
+}
 
 await rm(root, { recursive: true, force: true });
 sourceServer.kill();

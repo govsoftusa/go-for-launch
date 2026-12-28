@@ -39,10 +39,16 @@ export function isNoIndex(html) {
   );
 }
 
-export function routeFromHtmlFile(root, file) {
+// Only opt in for hosts that serve Astro file output without the .html suffix.
+// Always derive paths from the files, independently of their canonical tags.
+export function routeFromHtmlFile(root, file, htmlRouting = "preserve") {
+  if (!["preserve", "extensionless"].includes(htmlRouting)) throw new Error("Unknown HTML routing mode: " + htmlRouting);
   const name = relative(root, file).split("\\").join("/");
   if (name === "index.html") return "/";
   if (name.endsWith("/index.html")) return `/${name.slice(0, -"index.html".length)}`;
+  if (htmlRouting === "extensionless" && name.endsWith(".html") && !["404.html", "500.html"].includes(name)) {
+    return `/${name.slice(0, -".html".length)}`;
+  }
   return `/${name}`;
 }
 
@@ -61,13 +67,13 @@ export function textContent(value) {
     .trim();
 }
 
-export async function readIndexablePages(root) {
+export async function readIndexablePages(root, htmlRouting) {
   const pages = [];
   for (const file of await collectHtmlFiles(root)) {
     const name = relative(root, file).split("\\").join("/");
     if (/^(?:404|500)\.html$/i.test(name)) continue;
     const html = await readFile(file, "utf8");
-    if (!isNoIndex(html)) pages.push({ file, name, route: routeFromHtmlFile(root, file), html });
+    if (!isNoIndex(html)) pages.push({ file, name, route: routeFromHtmlFile(root, file, htmlRouting), html });
   }
   return pages;
 }

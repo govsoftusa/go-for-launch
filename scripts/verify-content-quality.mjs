@@ -28,15 +28,31 @@ function ageDays(value) {
 const config = await loadData(option("--config", "content-quality.config.mjs"));
 const outputDirectory = resolve(option("--dir", config.outputDirectory || "dist"));
 const output = resolve(option("--output", config.output || "artifacts/content-quality-report.json"));
-let reviewData = { reviews: config.reviews || [] };
-if (config.reviewFile) {
+async function loadReviews(filename) {
   try {
-    reviewData = await loadData(config.reviewFile);
+    const data = await loadData(filename);
+    if (!Array.isArray(data.reviews)) throw new Error(`Invalid editorial reviews in ${filename}`);
+    return data.reviews;
   } catch (cause) {
-    if (!(cause && typeof cause === "object" && "code" in cause && cause.code === "ENOENT" && config.requireReview === false)) throw cause;
+    if (cause?.code === "ENOENT" && config.requireReview === false) return [];
+    throw cause;
   }
 }
-const reviews = reviewData.reviews || [];
+
+function indexReviews(index, reviews) {
+  for (const review of reviews) {
+    if (!review.route || index.has(review.route)) throw new Error(`Missing or duplicate editorial review route: ${review.route}`);
+    index.set(review.route, review);
+  }
+}
+
+// A dedicated review file owns its listed routes. Never fall back to an old
+// approval when a more specific review is stale or fails another check.
+const baseReviews = new Map();
+indexReviews(baseReviews, config.reviewFile ? await loadReviews(config.reviewFile) : config.reviews || []);
+const dedicatedReviews = new Map();
+if (config.reviewFiles !== undefined && !Array.isArray(config.reviewFiles)) throw new Error("reviewFiles must be an array.");
+for (const file of config.reviewFiles || []) indexReviews(dedicatedReviews, await loadReviews(file));
 const pages = await readIndexablePages(outputDirectory);
 const findings = [];
 const pageResults = [];
@@ -97,13 +113,16 @@ for (const page of pages) {
   const document = load(page.html);
   document("script, style, nav, footer, header, form, noscript").remove();
   const root = document(config.contentSelector || "main").first().length ? document(config.contentSelector || "main").first() : document("body");
-  const text = contentFromSegments(root.find("h1, h2, h3, h4, p, li").map((_, element) => document(element).text()).get());
+  const blocks = root.find("h1, h2, h3, h4, p, li").map((_, element) => document(element).text()).get();
+  const text = contentFromSegments(blocks);
+  // A lowercase list item starts its own block. Keep the reviewed text hash unchanged.
+  const pageSentences = blocks.flatMap(sentences);
   const hash = contentHash(text);
   const rule = matchingRule(page.route, config.routeRules || []);
   const metrics = {
     words: words(text).length,
-    sentences: sentences(text).length,
-    readingEase: readingEase(text),
+    sentences: pageSentences.length,
+    readingEase: readingEase(text, pageSentences),
     longestSentenceWords: 0,
     longestParagraphWords: 0
   };
@@ -113,7 +132,7 @@ for (const page of pages) {
   if (rule && !normalizeText(rule.primaryTask)) finding("error", "primary-task-missing", page.route, "The route rule does not name the audience's primary task.");
 
   const maximumSentenceWords = rule?.maximumSentenceWords ?? policy.maximumSentenceWords;
-  for (const sentence of sentences(text)) {
+  for (const sentence of pageSentences) {
     const count = words(sentence).length;
     metrics.longestSentenceWords = Math.max(metrics.longestSentenceWords, count);
     if (count > maximumSentenceWords) finding("error", "sentence-too-long", page.route, `A sentence has ${count} words, maximum is ${maximumSentenceWords}.`, { excerpt: sentence.slice(0, 180) });
@@ -134,11 +153,11 @@ for (const page of pages) {
     finding(policy.phraseSeverity, "machine-like-phrase", page.route, `Content contains the configured machine-like or inflated phrase: "${phrase}".`);
   }
 
-  for (const repeated of repeatedOpenings(text, policy.openingWords, policy.maximumRepeatedOpenings)) {
+  for (const repeated of repeatedOpenings(text, policy.openingWords, policy.maximumRepeatedOpenings, pageSentences)) {
     finding("warning", "repetitive-sentence-opening", page.route, `The sentence opening "${repeated.opening}" appears ${repeated.count} times.`);
   }
 
-  const review = reviews.find((entry) => entry.route === page.route);
+  const review = dedicatedReviews.get(page.route) ?? baseReviews.get(page.route);
   if (policy.requireReview && !review) {
     finding("error", "editorial-review-missing", page.route, "No Stanford Rule editorial review covers this route.");
   } else if (review) {

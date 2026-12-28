@@ -57,9 +57,22 @@ function words(value) {
   return value
     .toLowerCase()
     .normalize("NFKD")
-    .replace(/[^a-z0-9\s-]/g, " ")
+    .replace(/[^\p{L}\p{N}\s-]/gu, " ")
     .split(/[\s-]+/)
     .filter(Boolean);
+}
+
+function textWithElementBoundaries(selection) {
+  return selection
+    .find("*")
+    .addBack()
+    .contents()
+    .filter((_, node) => node.type === "text")
+    .toArray()
+    .map((node) => node.data || "")
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function meaningfulWords(value, ignoredTerms = []) {
@@ -140,15 +153,19 @@ const site = new URL(option("--site", config.site || "https://example.com"));
 const output = resolve(option("--output", config.output || "artifacts/semantic-seo-report.json"));
 const checkExternal = booleanOption("--check-external", config.citations?.checkExternal ?? false);
 const failOnWarnings = booleanOption("--fail-on-warnings", config.failOnWarnings ?? false);
-const titlePolicy = {
-  minimumCharacters: numberOption("--minimum-title-length", config.title?.minimumCharacters ?? 30),
-  maximumCharacters: numberOption("--maximum-title-length", config.title?.maximumCharacters ?? 60),
-  minimumWords: numberOption("--minimum-title-words", config.title?.minimumWords ?? 4),
-  minimumH1Overlap: numberOption("--minimum-title-h1-overlap", config.title?.minimumH1Overlap ?? 2),
-  minimumContentOverlap: numberOption("--minimum-title-content-overlap", config.title?.minimumContentOverlap ?? 3),
-  maximumRepeatedWord: numberOption("--maximum-repeated-title-word", config.title?.maximumRepeatedWord ?? 2),
-  ignoredTerms: config.title?.ignoredTerms || []
-};
+function titlePolicyFor(language) {
+  const settings = { ...config.title, ...config.titleByLanguage?.[language] };
+  return {
+    minimumCharacters: numberOption("--minimum-title-length", settings.minimumCharacters ?? 30),
+    maximumCharacters: numberOption("--maximum-title-length", settings.maximumCharacters ?? 60),
+    minimumWords: numberOption("--minimum-title-words", settings.minimumWords ?? 4),
+    minimumH1Overlap: numberOption("--minimum-title-h1-overlap", settings.minimumH1Overlap ?? 2),
+    minimumContentOverlap: numberOption("--minimum-title-content-overlap", settings.minimumContentOverlap ?? 3),
+    maximumRepeatedWord: numberOption("--maximum-repeated-title-word", settings.maximumRepeatedWord ?? 2),
+    ignoredTerms: settings.ignoredTerms || []
+  };
+}
+const titlePolicy = titlePolicyFor("und");
 const contentSelectors = config.contentSelectors || ["article", "main"];
 const pageRules = config.pageRules || [];
 const requirePageRule = config.requirePageRule ?? false;
@@ -169,7 +186,8 @@ const findings = [];
 const citationChecks = [];
 const pendingCitationSources = [];
 const fetchedSources = new Map();
-const pages = await readIndexablePages(outputDirectory);
+const htmlRouting = option("--html-routing", config.htmlRouting);
+const pages = await readIndexablePages(outputDirectory, htmlRouting);
 
 if (!['error', 'warning'].includes(citationPolicy.lowOverlapSeverity)) throw new Error("citations.lowOverlapSeverity must be error or warning");
 if (!Number.isInteger(citationPolicy.concurrency) || citationPolicy.concurrency < 1) throw new Error("citations.concurrency must be a positive integer");
@@ -188,32 +206,34 @@ function matchingReview(route, url) {
 
 for (const page of pages) {
   const document = load(page.html);
+  const language = (document("html").first().attr("lang") || "und").trim().toLowerCase();
+  const pageTitlePolicy = titlePolicyFor(language);
   const title = document("title").first().text().replace(/\s+/g, " ").trim();
   const h1 = document("h1").first().text().replace(/\s+/g, " ").trim();
   const root = document(contentSelectors.join(", ")).first().length ? document(contentSelectors.join(", ")).first() : document("body");
-  const content = root.text().replace(/\s+/g, " ").trim();
+  const content = textWithElementBoundaries(root);
   const contentWordCount = words(content).length;
   const rule = matchingRule(page.route);
-  const titleWords = meaningfulWords(title, titlePolicy.ignoredTerms);
+  const titleWords = meaningfulWords(title, pageTitlePolicy.ignoredTerms);
   const titleCounts = new Map();
 
   for (const word of titleWords) titleCounts.set(word, (titleCounts.get(word) || 0) + 1);
 
-  if (title.length < titlePolicy.minimumCharacters) finding("error", "title-too-short", page.route, `Title has ${title.length} characters, minimum is ${titlePolicy.minimumCharacters}.`);
-  if (title.length > titlePolicy.maximumCharacters) finding("error", "title-too-long", page.route, `Title has ${title.length} characters, maximum is ${titlePolicy.maximumCharacters}.`);
-  if (words(title).length < titlePolicy.minimumWords) finding("error", "title-too-few-words", page.route, `Title has fewer than ${titlePolicy.minimumWords} words.`);
+  if (title.length < pageTitlePolicy.minimumCharacters) finding("error", "title-too-short", page.route, `Title has ${title.length} characters, minimum is ${pageTitlePolicy.minimumCharacters}.`);
+  if (title.length > pageTitlePolicy.maximumCharacters) finding("error", "title-too-long", page.route, `Title has ${title.length} characters, maximum is ${pageTitlePolicy.maximumCharacters}.`);
+  if (words(title).length < pageTitlePolicy.minimumWords) finding("error", "title-too-few-words", page.route, `Title has fewer than ${pageTitlePolicy.minimumWords} words.`);
   if (/(?:\.{3}|…|[,;:|/-])\s*$/.test(title)) finding("error", "title-looks-truncated", page.route, "Title ends with punctuation that suggests truncation or an incomplete template.");
   for (const [word, count] of titleCounts) {
-    if (count > titlePolicy.maximumRepeatedWord) finding("error", "title-keyword-repetition", page.route, `Title repeats "${word}" ${count} times.`);
+    if (count > pageTitlePolicy.maximumRepeatedWord) finding("error", "title-keyword-repetition", page.route, `Title repeats "${word}" ${count} times.`);
   }
 
-  const h1Overlap = overlap(title, h1, titlePolicy.ignoredTerms);
-  const minimumH1Overlap = rule?.minimumH1Overlap ?? titlePolicy.minimumH1Overlap;
+  const h1Overlap = overlap(title, h1, pageTitlePolicy.ignoredTerms);
+  const minimumH1Overlap = rule?.minimumH1Overlap ?? pageTitlePolicy.minimumH1Overlap;
   if (h1Overlap.length < minimumH1Overlap) {
     finding("error", "title-h1-mismatch", page.route, `Title and h1 share ${h1Overlap.length} meaningful terms, minimum is ${minimumH1Overlap}.`);
   }
-  const contentOverlap = overlap(title, content, titlePolicy.ignoredTerms);
-  const minimumContentOverlap = rule?.minimumContentOverlap ?? titlePolicy.minimumContentOverlap;
+  const contentOverlap = overlap(title, content, pageTitlePolicy.ignoredTerms);
+  const minimumContentOverlap = rule?.minimumContentOverlap ?? pageTitlePolicy.minimumContentOverlap;
   if (contentOverlap.length < minimumContentOverlap) {
     finding("error", "title-content-mismatch", page.route, `Title and primary content share ${contentOverlap.length} meaningful terms, minimum is ${minimumContentOverlap}.`);
   }
@@ -357,6 +377,7 @@ const report = {
     failOnWarnings,
     requirePageRule,
     title: titlePolicy,
+    titleByLanguage: config.titleByLanguage || {},
     citationRoutes: citationPolicy.routePatterns,
     requireCitationReviews: citationPolicy.requireReviews
   },

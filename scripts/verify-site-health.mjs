@@ -91,6 +91,7 @@ const fileConfig = await loadConfig(option("--config", ""));
 const outputDirectory = resolve(option("--dir", fileConfig.outputDirectory || "dist"));
 const site = new URL(option("--site", fileConfig.site || "https://example.com"));
 const output = resolve(option("--output", fileConfig.output || "artifacts/site-health-report.json"));
+const htmlRouting = option("--html-routing", fileConfig.htmlRouting);
 const trailingSlash = option("--trailing-slash", fileConfig.trailingSlash || "always");
 const maximumImageBytes = numberOption("--maximum-image-bytes", fileConfig.maximumImageBytes ?? 100_000);
 const maximumTitleLength = numberOption("--maximum-title-length", fileConfig.maximumTitleLength ?? 60);
@@ -243,7 +244,7 @@ async function verifyRuntimeImages(entries) {
 }
 
 for (const file of await collectHtmlFiles(outputDirectory)) {
-  const route = normalizeRoute(routeFromHtmlFile(outputDirectory, file), trailingSlash);
+  const route = normalizeRoute(routeFromHtmlFile(outputDirectory, file, htmlRouting), trailingSlash);
   const html = await readFile(file, "utf8");
   const document = load(html);
   const isRedirect = document('meta[http-equiv="refresh" i]').length > 0;
@@ -281,6 +282,7 @@ for (const file of await collectHtmlFiles(outputDirectory)) {
   }
   for (const candidate of cssUrls(html)) recordImage(candidate, new URL(route, site), route);
 
+  if (pages.has(route)) failures.push(`${route}: multiple HTML files resolve to the same route`);
   pages.set(route, {
     route,
     html,
