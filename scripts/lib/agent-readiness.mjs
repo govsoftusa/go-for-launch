@@ -24,7 +24,16 @@ export const AI_CRAWLERS = [
   "Amazonbot"
 ];
 
-export const CONTENT_SIGNAL_KEYS = ["ai-train", "search", "ai-input"];
+export const CONTENT_SIGNAL_KEYS = ["ai-train", "search", "ai-input", "use"];
+
+// https://developers.cloudflare.com/bots/additional-configurations/managed-robots-txt/
+function signalValues(key) {
+  return key === "use" ? ["immediate", "reference", "full"] : ["yes", "no"];
+}
+
+function signalOptions(key) {
+  return signalValues(key).map((value) => JSON.stringify(value)).join(" or ");
+}
 
 // `scored` is true when the scanner's pages say the check counts toward its
 // score or levels, false when they say it does not, and null when they do not
@@ -130,7 +139,7 @@ export function validateConfig(config) {
   if (isObject(signals?.expected)) {
     for (const [key, value] of Object.entries(signals.expected)) {
       if (!CONTENT_SIGNAL_KEYS.includes(key)) errors.push(`contentSignals.expected has an unknown signal "${key}".`);
-      if (!["yes", "no"].includes(value)) errors.push(`contentSignals.expected.${key} must be "yes" or "no".`);
+      else if (!signalValues(key).includes(value)) errors.push(`contentSignals.expected.${key} must be ${signalOptions(key)}.`);
     }
   }
   const x402 = config.checks.x402;
@@ -194,13 +203,13 @@ export function checkContentSignals(robotsText, options = {}) {
   const seen = new Map();
   for (const line of lines) {
     for (const part of line.split(",").map((value) => value.trim()).filter(Boolean)) {
-      const [key, value] = part.split("=").map((item) => item?.trim().toLowerCase());
+      const [key, value, extra] = part.split("=").map((item) => item?.trim().toLowerCase());
       if (!CONTENT_SIGNAL_KEYS.includes(key)) {
         result.problems.push(`Content-Signal has an unknown signal "${part}". Use ${CONTENT_SIGNAL_KEYS.join(", ")}.`);
         continue;
       }
-      if (!["yes", "no"].includes(value)) {
-        result.problems.push(`Content-Signal ${key} must be yes or no, found "${value ?? ""}".`);
+      if (extra !== undefined || !signalValues(key).includes(value)) {
+        result.problems.push(`Content-Signal ${key} must be ${signalOptions(key)}, found "${part}".`);
         continue;
       }
       if (!seen.has(key)) seen.set(key, new Set());

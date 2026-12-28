@@ -6,7 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
-import { CHECKS, validateConfig } from "./lib/agent-readiness.mjs";
+import { CHECKS, checkContentSignals, validateConfig } from "./lib/agent-readiness.mjs";
 import { parseLinkHeader } from "./lib/discovery-protocols.mjs";
 import { checkSearch } from "./lib/discovery-release.mjs";
 import template from "../templates/agent-readiness.config.mjs";
@@ -205,6 +205,22 @@ try {
   if (templateIds !== CHECKS.map((check) => check.id).sort().join(",")) fail("The template does not list exactly the checks in the catalogue.");
   if (validateConfig(template).length > 0) fail(`The template is not a valid config: ${validateConfig(template).join(" ")}`);
 
+  const policy = (directive, expected) => checkContentSignals(
+    `User-agent: *\nContent-Signal: search=yes,ai-train=no,${directive}\n`, { expected }
+  );
+  for (const use of ["immediate", "reference", "full"]) {
+    const expected = { use, search: "yes", "ai-train": "no" };
+    const checks = templateChecks({ contentSignals: { status: "required", expected } });
+    if (validateConfig({ ...template, checks }).length || policy(`use=${use}`, expected).problems.length) {
+      fail(`Valid use signal rejected: ${use}`);
+    }
+  }
+  for (const invalid of ["use=yes", "use=reference=full", "use=", "other=full", "ai-input=reference"]) {
+    if (!policy(invalid).problems.length) fail(`Invalid signal accepted: ${invalid}`);
+  }
+  if (!policy("use=full", { use: "reference" }).problems.length) fail("Missed an unexpected use policy.");
+  if (!policy("use=reference", { "ai-input": "yes" }).problems.length) fail("Use does not imply ai-input.");
+
   // A site that publishes everything passes from the built output alone, and
   // the checks that need a server are reported as not checked.
   const complete = completeSite("complete");
@@ -352,6 +368,7 @@ try {
     [{ ...templateChecks(), favicon: { status: "required" } }, 'Unknown check "favicon"'],
     [templateChecks({ sitemap: { status: "sometimes" } }), "Use required, optional, or not-applicable"],
     [templateChecks({ x402: { status: "required", paths: [] } }), "needs at least one entry in `paths`"],
+    [templateChecks({ contentSignals: { status: "required", expected: { use: "yes" } } }), 'must be "immediate" or "reference" or "full"'],
     [templateChecks({ contentSignals: { status: "optional", expected: { "ai-train": "maybe" } } }), 'must be "yes" or "no"'],
     [templateChecks({ robotsTxt: { status: "required", liveOnly: true } }), "cannot be set to liveOnly"]
   ];
